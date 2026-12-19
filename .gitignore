@@ -1,0 +1,12 @@
+.data/
+node_modules/
+aws/node_modules/
+build/
+dist/
+coverage/
+.DS_Store
+*.log
+.env*
+!.env.example
+python_backend/.venv/
+**/__pycache__/

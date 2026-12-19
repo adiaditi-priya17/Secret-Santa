@@ -1,0 +1,47 @@
+{
+  "projectName": "secret-santa",
+  "projectId": "1bb7b757",
+  "frontendFramework": "react",
+  "builder": "frontendAndBackend",
+  "providers": {
+    "aws": {
+      "region": "ap-south-1",
+      "profile": "default"
+    }
+  },
+  "functionality": {
+    "analytics": {
+      "id": "default",
+      "enabled": false
+    },
+    "auth": {
+      "service": "Cognito",
+      "providerPlugin": "awscloudformation",
+      "configPath": "amplify/auth.json"
+    },
+    "api": {
+      "providers": {
+        "lambda": {
+          "service": "Lambda",
+          "serviceType": "rest",
+          "path": "amplify/functions",
+          "configPath": "amplify/api.json",
+          "defaultAuthType": "COGNITO_USER_POOLS"
+        }
+      }
+    },
+    "database": {
+      "service": "DynamoDB",
+      "configPath": "amplify/dynamodb.json"
+    },
+    "storage": {
+      "providers": {
+        "s3": {
+          "service": "S3",
+          "bucketName": "secret-santa-frontend-1bb7b757",
+          "enabled": true
+        }
+      }
+    }
+  }
+}

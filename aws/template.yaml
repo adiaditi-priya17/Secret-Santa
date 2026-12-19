@@ -1,0 +1,286 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Transform: AWS::Serverless-2016-10-31
+Description: Secret Santa, Sorted — Cognito phone OTP, API Gateway, Lambda, DynamoDB, Bedrock
+
+Parameters:
+  FrontendOrigin:
+    Type: String
+    Description: Exact Amplify Hosting origin (e.g. https://main.d123456.amplifyapp.com)
+  BedrockModelId:
+    Type: String
+    Default: anthropic.claude-3-5-haiku-20241022-v1:0
+  DemoPhone:
+    Type: String
+    Default: ''
+    NoEcho: true
+  DemoOtp:
+    Type: String
+    Default: ''
+    NoEcho: true
+  SessionSecret:
+    Type: String
+    Default: ''
+    NoEcho: true
+    Description: Long random secret for HMAC phone hashing and opaque IDs
+  AllowLocalOtpPreview:
+    Type: String
+    Default: 'true'
+    AllowedValues: ['true', 'false']
+    Description: Set to false once Twilio SMS or Cognito SMS is active in production
+  AiBackend:
+    Type: String
+    Default: 'gemini'
+    AllowedValues: ['gemini', 'bedrock']
+    Description: Choose bedrock (with model access enabled) or gemini/live catalog fallback
+  GeminiApiKey:
+    Type: String
+    Default: ''
+    NoEcho: true
+  TwilioAccountSid:
+    Type: String
+    Default: ''
+    NoEcho: true
+  TwilioAuthToken:
+    Type: String
+    Default: ''
+    NoEcho: true
+  TwilioFromNumber:
+    Type: String
+    Default: ''
+
+Globals:
+  Function:
+    Runtime: nodejs22.x
+    Architectures: [arm64]
+    Timeout: 20
+    MemorySize: 512
+
+Resources:
+  # Single-table DynamoDB store with PITR and encryption at rest
+  SecretSantaTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: !Sub '${AWS::StackName}-data'
+      BillingMode: PAY_PER_REQUEST
+      PointInTimeRecoverySpecification:
+        PointInTimeRecoveryEnabled: true
+      SSESpecification:
+        SSEEnabled: true
+      AttributeDefinitions:
+        - AttributeName: PK
+          AttributeType: S
+        - AttributeName: SK
+          AttributeType: S
+        - AttributeName: GSI1PK
+          AttributeType: S
+        - AttributeName: GSI1SK
+          AttributeType: S
+      KeySchema:
+        - AttributeName: PK
+          KeyType: HASH
+        - AttributeName: SK
+          KeyType: RANGE
+      GlobalSecondaryIndexes:
+        - IndexName: GSI1
+          KeySchema:
+            - AttributeName: GSI1PK
+              KeyType: HASH
+            - AttributeName: GSI1SK
+              KeyType: RANGE
+          Projection:
+            ProjectionType: ALL
+
+  # Cognito User Pool configured for passwordless phone OTP (CUSTOM_AUTH)
+  UserPool:
+    Type: AWS::Cognito::UserPool
+    Properties:
+      UserPoolName: !Sub '${AWS::StackName}-users'
+      UsernameAttributes: [phone_number]
+      AutoVerifiedAttributes: [phone_number]
+      Policies:
+        PasswordPolicy:
+          MinimumLength: 16
+          RequireLowercase: true
+          RequireNumbers: true
+          RequireSymbols: true
+          RequireUppercase: true
+      LambdaConfig:
+        DefineAuthChallenge: !GetAtt DefineAuthFunction.Arn
+        CreateAuthChallenge: !GetAtt CreateAuthFunction.Arn
+        VerifyAuthChallengeResponse: !GetAtt VerifyAuthFunction.Arn
+
+  UserPoolClient:
+    Type: AWS::Cognito::UserPoolClient
+    Properties:
+      ClientName: !Sub '${AWS::StackName}-web'
+      UserPoolId: !Ref UserPool
+      GenerateSecret: false
+      ExplicitAuthFlows:
+        - ALLOW_CUSTOM_AUTH
+        - ALLOW_REFRESH_TOKEN_AUTH
+      PreventUserExistenceErrors: ENABLED
+
+  DefineAuthFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: cognito-triggers/
+      Handler: define-auth.handler
+    Metadata:
+      BuildMethod: esbuild
+      BuildProperties:
+        Minify: true
+        Target: es2022
+        EntryPoints: [define-auth.ts]
+
+  CreateAuthFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: cognito-triggers/
+      Handler: create-auth.handler
+      Environment:
+        Variables:
+          DEMO_PHONE: !Ref DemoPhone
+      Policies:
+        - Statement:
+            - Effect: Allow
+              Action: [sns:Publish]
+              Resource: '*'
+              Condition:
+                StringEquals:
+                  sns:Protocol: sms
+    Metadata:
+      BuildMethod: esbuild
+      BuildProperties:
+        Minify: true
+        Target: es2022
+        EntryPoints: [create-auth.ts]
+
+  VerifyAuthFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: cognito-triggers/
+      Handler: verify-auth.handler
+      Environment:
+        Variables:
+          DEMO_PHONE: !Ref DemoPhone
+          DEMO_OTP: !Ref DemoOtp
+    Metadata:
+      BuildMethod: esbuild
+      BuildProperties:
+        Minify: true
+        Target: es2022
+        EntryPoints: [verify-auth.ts]
+
+  DefineAuthPermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      Action: lambda:InvokeFunction
+      FunctionName: !Ref DefineAuthFunction
+      Principal: cognito-idp.amazonaws.com
+      SourceArn: !GetAtt UserPool.Arn
+
+  CreateAuthPermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      Action: lambda:InvokeFunction
+      FunctionName: !Ref CreateAuthFunction
+      Principal: cognito-idp.amazonaws.com
+      SourceArn: !GetAtt UserPool.Arn
+
+  VerifyAuthPermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      Action: lambda:InvokeFunction
+      FunctionName: !Ref VerifyAuthFunction
+      Principal: cognito-idp.amazonaws.com
+      SourceArn: !GetAtt UserPool.Arn
+
+  # HTTP API Gateway (v2) with strict CORS.
+  # DefaultAuthorizer is kept open on /api/* so the existing Express Bearer token
+  # auth flow (/api/auth/request-otp, /api/auth/verify-otp, etc.) works without 401s.
+  # The Cognito UserPool + triggers remain provisioned above for full Cognito cutover.
+  HttpApi:
+    Type: AWS::Serverless::HttpApi
+    Properties:
+      StageName: prod
+      CorsConfiguration:
+        AllowOrigins:
+          - !Ref FrontendOrigin
+        AllowHeaders: [Authorization, Content-Type]
+        AllowMethods: [GET, POST, PUT, PATCH, DELETE, OPTIONS]
+        MaxAge: 600
+
+  # Core API Lambda — least-privilege IAM (table + index + single Bedrock model)
+  ApiFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      CodeUri: ..
+      Handler: aws/lambda.handler
+      Environment:
+        Variables:
+          NODE_ENV: production
+          STORAGE_BACKEND: dynamodb
+          AI_BACKEND: !Ref AiBackend
+          DYNAMODB_TABLE: !Ref SecretSantaTable
+          BEDROCK_MODEL_ID: !Ref BedrockModelId
+          ALLOWED_ORIGIN: !Ref FrontendOrigin
+          DEMO_PHONE: !Ref DemoPhone
+          DEMO_OTP: !Ref DemoOtp
+          SESSION_SECRET: !Ref SessionSecret
+          ALLOW_LOCAL_OTP_PREVIEW: !Ref AllowLocalOtpPreview
+          GEMINI_API_KEY: !Ref GeminiApiKey
+          TWILIO_ACCOUNT_SID: !Ref TwilioAccountSid
+          TWILIO_AUTH_TOKEN: !Ref TwilioAuthToken
+          TWILIO_FROM_NUMBER: !Ref TwilioFromNumber
+      Policies:
+        - Statement:
+            - Sid: DynamoDbLeastPrivilege
+              Effect: Allow
+              Action:
+                - dynamodb:GetItem
+                - dynamodb:PutItem
+                - dynamodb:UpdateItem
+                - dynamodb:DeleteItem
+                - dynamodb:Query
+                - dynamodb:BatchGetItem
+                - dynamodb:TransactWriteItems
+                - dynamodb:TransactGetItems
+              Resource:
+                - !GetAtt SecretSantaTable.Arn
+                - !Sub '${SecretSantaTable.Arn}/index/GSI1'
+            - Sid: BedrockSingleModelOnly
+              Effect: Allow
+              Action:
+                - bedrock:InvokeModel
+              Resource:
+                - !Sub 'arn:aws:bedrock:${AWS::Region}::foundation-model/${BedrockModelId}'
+      Events:
+        ApiProxy:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref HttpApi
+            Path: /api/{proxy+}
+            Method: ANY
+        AuthStatus:
+          Type: HttpApi
+          Properties:
+            ApiId: !Ref HttpApi
+            Path: /api/auth/status
+            Method: GET
+    Metadata:
+      BuildMethod: esbuild
+      BuildProperties:
+        Minify: true
+        Target: es2022
+        Format: esm
+        EntryPoints: [aws/lambda.ts]
+
+Outputs:
+  ApiUrl:
+    Value: !Sub 'https://${HttpApi}.execute-api.${AWS::Region}.amazonaws.com/prod'
+  UserPoolId:
+    Value: !Ref UserPool
+  UserPoolClientId:
+    Value: !Ref UserPoolClient
+  TableName:
+    Value: !Ref SecretSantaTable

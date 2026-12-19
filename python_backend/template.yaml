@@ -1,0 +1,617 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Transform: AWS::Serverless-2016-10-31
+Description: Secret Santa, Sorted - AWS Serverless Backend (API Gateway, Cognito, Lambda, DynamoDB, Bedrock, SES, EventBridge, KMS)
+
+Parameters:
+  StageName:
+    Type: String
+    Default: dev
+    AllowedValues: [dev, staging, prod]
+  TablePrefix:
+    Type: String
+    Default: ""
+  BedrockModelId:
+    Type: String
+    Default: anthropic.claude-3-haiku-20240307-v1:0
+  SesSenderEmail:
+    Type: String
+    Default: ""
+
+Globals:
+  Function:
+    Runtime: python3.12
+    Timeout: 30
+    MemorySize: 256
+    Tracing: Active
+    Environment:
+      Variables:
+        APP_ENV: !Ref StageName
+        TABLE_PREFIX: !Ref TablePrefix
+        COGNITO_USER_POOL_ID: !Ref SecretSantaUserPool
+        COGNITO_CLIENT_ID: !Ref SecretSantaUserPoolClient
+        COGNITO_REGION: !Ref AWS::Region
+        KMS_KEY_ID: !Ref DeliveryEncryptionKey
+        AI_PROVIDER: bedrock
+        BEDROCK_MODEL_ID: !Ref BedrockModelId
+        BEDROCK_REGION: !Ref AWS::Region
+        SES_SENDER_EMAIL: !Ref SesSenderEmail
+
+Resources:
+  # ==========================================================
+  # Amazon Cognito User Pool & Client
+  # ==========================================================
+  SecretSantaUserPool:
+    Type: AWS::Cognito::UserPool
+    Properties:
+      UserPoolName: !Sub secret-santa-users-${StageName}
+      UsernameAttributes:
+        - phone_number
+      AutoVerifiedAttributes:
+        - phone_number
+      MfaConfiguration: OPTIONAL
+      EnabledMfas:
+        - SMS_MFA
+      Schema:
+        - Name: phone_number
+          AttributeDataType: String
+          Required: true
+          Mutable: true
+        - Name: name
+          AttributeDataType: String
+          Required: false
+          Mutable: true
+        - Name: email
+          AttributeDataType: String
+          Required: false
+          Mutable: true
+
+  SecretSantaUserPoolClient:
+    Type: AWS::Cognito::UserPoolClient
+    Properties:
+      ClientName: !Sub secret-santa-client-${StageName}
+      UserPoolId: !Ref SecretSantaUserPool
+      GenerateSecret: false
+      ExplicitAuthFlows:
+        - ALLOW_USER_SRP_AUTH
+        - ALLOW_CUSTOM_AUTH
+        - ALLOW_REFRESH_TOKEN_AUTH
+
+  # ==========================================================
+  # AWS KMS Key for Delivery Address Encryption
+  # ==========================================================
+  DeliveryEncryptionKey:
+    Type: AWS::KMS::Key
+    Properties:
+      Description: Encrypts recipient delivery addresses and contact phones
+      EnableKeyRotation: true
+      KeyPolicy:
+        Version: '2012-10-17'
+        Statement:
+          - Sid: EnableRootPermissions
+            Effect: Allow
+            Principal:
+              AWS: !Sub arn:aws:iam::${AWS::AccountId}:root
+            Action: kms:*
+            Resource: '*'
+
+  # ==========================================================
+  # Amazon API Gateway REST API. Authentication is enforced by the Lambda
+  # handlers, which verify both OTP-issued HS256 tokens and Cognito RS256 tokens.
+  # ==========================================================
+  SecretSantaApi:
+    Type: AWS::Serverless::Api
+    Properties:
+      Name: !Sub secret-santa-api-${StageName}
+      StageName: !Ref StageName
+      Cors:
+        AllowMethods: "'GET,POST,PUT,PATCH,DELETE,OPTIONS'"
+        AllowHeaders: "'Content-Type,X-Amz-Date,Authorization,X-Api-Key'"
+        AllowOrigin: "'*'"
+      Auth:
+        DefaultAuthorizer: NONE
+
+  # ==========================================================
+  # AWS Lambda Router + Scheduled EventBridge Reminders
+  # ==========================================================
+  SecretSantaApiFunction:
+    Type: AWS::Serverless::Function
+    Properties:
+      FunctionName: !Sub secret-santa-api-${StageName}
+      CodeUri: .
+      Handler: amplify.functions.app.lambda_handler
+      Policies:
+        - DynamoDBCrudPolicy:
+            TableName: !Ref UsersTable
+        - DynamoDBCrudPolicy:
+            TableName: !Ref OTPChallengesTable
+        - DynamoDBCrudPolicy:
+            TableName: !Ref GroupsTable
+        - DynamoDBCrudPolicy:
+            TableName: !Ref GroupMembershipsTable
+        - DynamoDBCrudPolicy:
+            TableName: !Ref EventsTable
+        - DynamoDBCrudPolicy:
+            TableName: !Ref EventParticipantsTable
+        - DynamoDBCrudPolicy:
+            TableName: !Ref EventRestrictionsTable
+        - DynamoDBCrudPolicy:
+            TableName: !Ref PreferencesTable
+        - DynamoDBCrudPolicy:
+            TableName: !Ref AssignmentsTable
+        - DynamoDBCrudPolicy:
+            TableName: !Ref AssignmentHistoryTable
+        - DynamoDBCrudPolicy:
+            TableName: !Ref AuditLogsTable
+        - DynamoDBCrudPolicy:
+            TableName: !Ref DeliveryAddressesTable
+        - DynamoDBCrudPolicy:
+            TableName: !Ref GiftsTable
+        - DynamoDBCrudPolicy:
+            TableName: !Ref SantaGuessesTable
+        - DynamoDBCrudPolicy:
+            TableName: !Ref ChatRoomsTable
+        - DynamoDBCrudPolicy:
+            TableName: !Ref MessagesTable
+        - DynamoDBCrudPolicy:
+            TableName: !Ref WebSocketConnectionsTable
+        - DynamoDBCrudPolicy:
+            TableName: !Ref NotificationsTable
+        - Statement:
+            - Sid: CognitoUserSync
+              Effect: Allow
+              Action:
+                - cognito-idp:AdminCreateUser
+                - cognito-idp:AdminGetUser
+              Resource: !GetAtt SecretSantaUserPool.Arn
+            - Sid: DeliveryAddressKMS
+              Effect: Allow
+              Action:
+                - kms:Encrypt
+                - kms:Decrypt
+              Resource: !GetAtt DeliveryEncryptionKey.Arn
+            - Sid: BedrockGiftRecommendations
+              Effect: Allow
+              Action:
+                - bedrock:InvokeModel
+              Resource: !Sub arn:aws:bedrock:${AWS::Region}::foundation-model/${BedrockModelId}
+            - Sid: SesEmailNotifications
+              Effect: Allow
+              Action:
+                - ses:SendEmail
+                - ses:SendRawEmail
+              Resource: '*'
+            - Sid: SnsOtpSms
+              Effect: Allow
+              Action:
+                - sns:Publish
+              Resource: '*'
+            - Sid: WebSocketManageConnections
+              Effect: Allow
+              Action:
+                - execute-api:ManageConnections
+              Resource: !Sub arn:aws:execute-api:${AWS::Region}:${AWS::AccountId}:*/${StageName}/POST/@connections/*
+      Events:
+        HealthCheck:
+          Type: Api
+          Properties:
+            RestApiId: !Ref SecretSantaApi
+            Path: /v1/health
+            Method: GET
+            Auth:
+              Authorizer: NONE
+        PublicAuthProxy:
+          Type: Api
+          Properties:
+            RestApiId: !Ref SecretSantaApi
+            Path: /v1/auth/{proxy+}
+            Method: POST
+            Auth:
+              Authorizer: NONE
+        PublicAuthRoot:
+          Type: Api
+          Properties:
+            RestApiId: !Ref SecretSantaApi
+            Path: /v1/auth
+            Method: POST
+            Auth:
+              Authorizer: NONE
+        ProtectedApiProxy:
+          Type: Api
+          Properties:
+            RestApiId: !Ref SecretSantaApi
+            Path: /v1/{proxy+}
+            Method: ANY
+        DailyDeadlineReminders:
+          Type: Schedule
+          Properties:
+            Schedule: rate(1 day)
+            Description: Trigger daily Secret Santa deadline and reveal reminders
+            Enabled: true
+
+  SecretSantaLogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub /aws/lambda/secret-santa-api-${StageName}
+      RetentionInDays: 30
+
+  # ==========================================================
+  # Amazon DynamoDB Tables & GSIs
+  # ==========================================================
+  UsersTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: !Sub ${TablePrefix}Users
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - { AttributeName: user_id, AttributeType: S }
+        - { AttributeName: phone_number, AttributeType: S }
+        - { AttributeName: email, AttributeType: S }
+        - { AttributeName: cognito_sub, AttributeType: S }
+      KeySchema:
+        - { AttributeName: user_id, KeyType: HASH }
+      GlobalSecondaryIndexes:
+        - IndexName: PhoneIndex
+          KeySchema: [{ AttributeName: phone_number, KeyType: HASH }]
+          Projection: { ProjectionType: ALL }
+        - IndexName: EmailIndex
+          KeySchema: [{ AttributeName: email, KeyType: HASH }]
+          Projection: { ProjectionType: ALL }
+        - IndexName: CognitoSubIndex
+          KeySchema: [{ AttributeName: cognito_sub, KeyType: HASH }]
+          Projection: { ProjectionType: ALL }
+
+  OTPChallengesTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: !Sub ${TablePrefix}OTPChallenges
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - { AttributeName: phone_number, AttributeType: S }
+      KeySchema:
+        - { AttributeName: phone_number, KeyType: HASH }
+      TimeToLiveSpecification:
+        AttributeName: expires_at
+        Enabled: true
+
+  GroupsTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: !Sub ${TablePrefix}Groups
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - { AttributeName: group_id, AttributeType: S }
+        - { AttributeName: invitation_code, AttributeType: S }
+      KeySchema:
+        - { AttributeName: group_id, KeyType: HASH }
+      GlobalSecondaryIndexes:
+        - IndexName: InvitationCodeIndex
+          KeySchema: [{ AttributeName: invitation_code, KeyType: HASH }]
+          Projection: { ProjectionType: ALL }
+
+  GroupMembershipsTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: !Sub ${TablePrefix}GroupMemberships
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - { AttributeName: group_id, AttributeType: S }
+        - { AttributeName: user_id, AttributeType: S }
+      KeySchema:
+        - { AttributeName: group_id, KeyType: HASH }
+        - { AttributeName: user_id, KeyType: RANGE }
+      GlobalSecondaryIndexes:
+        - IndexName: UserGroupsIndex
+          KeySchema:
+            - { AttributeName: user_id, KeyType: HASH }
+            - { AttributeName: group_id, KeyType: RANGE }
+          Projection: { ProjectionType: ALL }
+
+  EventsTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: !Sub ${TablePrefix}Events
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - { AttributeName: event_id, AttributeType: S }
+        - { AttributeName: group_id, AttributeType: S }
+        - { AttributeName: created_at, AttributeType: S }
+      KeySchema:
+        - { AttributeName: event_id, KeyType: HASH }
+      GlobalSecondaryIndexes:
+        - IndexName: GroupEventsIndex
+          KeySchema:
+            - { AttributeName: group_id, KeyType: HASH }
+            - { AttributeName: created_at, KeyType: RANGE }
+          Projection: { ProjectionType: ALL }
+
+  EventParticipantsTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: !Sub ${TablePrefix}EventParticipants
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - { AttributeName: event_id, AttributeType: S }
+        - { AttributeName: user_id, AttributeType: S }
+      KeySchema:
+        - { AttributeName: event_id, KeyType: HASH }
+        - { AttributeName: user_id, KeyType: RANGE }
+      GlobalSecondaryIndexes:
+        - IndexName: UserEventsIndex
+          KeySchema:
+            - { AttributeName: user_id, KeyType: HASH }
+            - { AttributeName: event_id, KeyType: RANGE }
+          Projection: { ProjectionType: ALL }
+
+  EventRestrictionsTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: !Sub ${TablePrefix}EventRestrictions
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - { AttributeName: event_id, AttributeType: S }
+        - { AttributeName: restriction_id, AttributeType: S }
+      KeySchema:
+        - { AttributeName: event_id, KeyType: HASH }
+        - { AttributeName: restriction_id, KeyType: RANGE }
+
+  PreferencesTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: !Sub ${TablePrefix}Preferences
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - { AttributeName: event_id, AttributeType: S }
+        - { AttributeName: user_id, AttributeType: S }
+      KeySchema:
+        - { AttributeName: event_id, KeyType: HASH }
+        - { AttributeName: user_id, KeyType: RANGE }
+
+  AssignmentsTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: !Sub ${TablePrefix}Assignments
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - { AttributeName: event_id, AttributeType: S }
+        - { AttributeName: santa_user_id, AttributeType: S }
+        - { AttributeName: recipient_user_id, AttributeType: S }
+      KeySchema:
+        - { AttributeName: event_id, KeyType: HASH }
+        - { AttributeName: santa_user_id, KeyType: RANGE }
+      GlobalSecondaryIndexes:
+        - IndexName: RecipientIndex
+          KeySchema:
+            - { AttributeName: event_id, KeyType: HASH }
+            - { AttributeName: recipient_user_id, KeyType: RANGE }
+          Projection: { ProjectionType: ALL }
+
+  AssignmentHistoryTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: !Sub ${TablePrefix}AssignmentHistory
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - { AttributeName: group_id, AttributeType: S }
+        - { AttributeName: history_id, AttributeType: S }
+        - { AttributeName: santa_user_id, AttributeType: S }
+        - { AttributeName: recorded_at, AttributeType: S }
+      KeySchema:
+        - { AttributeName: group_id, KeyType: HASH }
+        - { AttributeName: history_id, KeyType: RANGE }
+      GlobalSecondaryIndexes:
+        - IndexName: SantaHistoryIndex
+          KeySchema:
+            - { AttributeName: santa_user_id, KeyType: HASH }
+            - { AttributeName: recorded_at, KeyType: RANGE }
+          Projection: { ProjectionType: ALL }
+
+  AuditLogsTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: !Sub ${TablePrefix}AuditLogs
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - { AttributeName: event_id, AttributeType: S }
+        - { AttributeName: log_id, AttributeType: S }
+      KeySchema:
+        - { AttributeName: event_id, KeyType: HASH }
+        - { AttributeName: log_id, KeyType: RANGE }
+
+  DeliveryAddressesTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: !Sub ${TablePrefix}DeliveryAddresses
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - { AttributeName: event_id, AttributeType: S }
+        - { AttributeName: recipient_user_id, AttributeType: S }
+      KeySchema:
+        - { AttributeName: event_id, KeyType: HASH }
+        - { AttributeName: recipient_user_id, KeyType: RANGE }
+
+  GiftsTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: !Sub ${TablePrefix}Gifts
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - { AttributeName: gift_id, AttributeType: S }
+        - { AttributeName: event_id, AttributeType: S }
+        - { AttributeName: santa_user_id, AttributeType: S }
+        - { AttributeName: recipient_user_id, AttributeType: S }
+      KeySchema:
+        - { AttributeName: gift_id, KeyType: HASH }
+      GlobalSecondaryIndexes:
+        - IndexName: EventGiftsIndex
+          KeySchema:
+            - { AttributeName: event_id, KeyType: HASH }
+            - { AttributeName: santa_user_id, KeyType: RANGE }
+          Projection: { ProjectionType: ALL }
+        - IndexName: RecipientGiftsIndex
+          KeySchema:
+            - { AttributeName: event_id, KeyType: HASH }
+            - { AttributeName: recipient_user_id, KeyType: RANGE }
+          Projection: { ProjectionType: ALL }
+
+  SantaGuessesTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: !Sub ${TablePrefix}SantaGuesses
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - { AttributeName: event_id, AttributeType: S }
+        - { AttributeName: guess_id, AttributeType: S }
+        - { AttributeName: recipient_user_id, AttributeType: S }
+      KeySchema:
+        - { AttributeName: event_id, KeyType: HASH }
+        - { AttributeName: guess_id, KeyType: RANGE }
+      GlobalSecondaryIndexes:
+        - IndexName: RecipientGuessesIndex
+          KeySchema:
+            - { AttributeName: event_id, KeyType: HASH }
+            - { AttributeName: recipient_user_id, KeyType: RANGE }
+          Projection: { ProjectionType: ALL }
+
+  ChatRoomsTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: !Sub ${TablePrefix}ChatRooms
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - { AttributeName: chat_room_id, AttributeType: S }
+        - { AttributeName: group_id, AttributeType: S }
+      KeySchema:
+        - { AttributeName: chat_room_id, KeyType: HASH }
+      GlobalSecondaryIndexes:
+        - IndexName: GroupRoomsIndex
+          KeySchema:
+            - { AttributeName: group_id, KeyType: HASH }
+            - { AttributeName: chat_room_id, KeyType: RANGE }
+          Projection: { ProjectionType: ALL }
+
+  MessagesTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: !Sub ${TablePrefix}Messages
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - { AttributeName: chat_room_id, AttributeType: S }
+        - { AttributeName: created_at_id, AttributeType: S }
+      KeySchema:
+        - { AttributeName: chat_room_id, KeyType: HASH }
+        - { AttributeName: created_at_id, KeyType: RANGE }
+
+  WebSocketConnectionsTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: !Sub ${TablePrefix}WebSocketConnections
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - { AttributeName: connection_id, AttributeType: S }
+        - { AttributeName: chat_room_id, AttributeType: S }
+      KeySchema:
+        - { AttributeName: connection_id, KeyType: HASH }
+      TimeToLiveSpecification:
+        AttributeName: ttl
+        Enabled: true
+      GlobalSecondaryIndexes:
+        - IndexName: RoomConnectionsIndex
+          KeySchema:
+            - { AttributeName: chat_room_id, KeyType: HASH }
+            - { AttributeName: connection_id, KeyType: RANGE }
+          Projection: { ProjectionType: ALL }
+
+  NotificationsTable:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: !Sub ${TablePrefix}Notifications
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - { AttributeName: user_id, AttributeType: S }
+        - { AttributeName: created_at_id, AttributeType: S }
+        - { AttributeName: notification_id, AttributeType: S }
+      KeySchema:
+        - { AttributeName: user_id, KeyType: HASH }
+        - { AttributeName: created_at_id, KeyType: RANGE }
+      GlobalSecondaryIndexes:
+        - IndexName: NotificationIdIndex
+          KeySchema: [{ AttributeName: notification_id, KeyType: HASH }]
+          Projection: { ProjectionType: ALL }
+
+  # ==========================================================
+  # API Gateway WebSocket API for group and anonymous chat
+  # ==========================================================
+  SecretSantaWebSocketApi:
+    Type: AWS::ApiGatewayV2::Api
+    Properties:
+      Name: !Sub secret-santa-chat-${StageName}
+      ProtocolType: WEBSOCKET
+      RouteSelectionExpression: "$request.body.action"
+
+  SecretSantaWebSocketIntegration:
+    Type: AWS::ApiGatewayV2::Integration
+    Properties:
+      ApiId: !Ref SecretSantaWebSocketApi
+      IntegrationType: AWS_PROXY
+      IntegrationMethod: POST
+      IntegrationUri: !Sub arn:aws:apigateway:${AWS::Region}:lambda:path/2015-03-31/functions/${SecretSantaApiFunction.Arn}/invocations
+
+  SecretSantaWebSocketConnectRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref SecretSantaWebSocketApi
+      RouteKey: "$connect"
+      AuthorizationType: NONE
+      Target: !Join ["/", ["integrations", !Ref SecretSantaWebSocketIntegration]]
+
+  SecretSantaWebSocketDisconnectRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref SecretSantaWebSocketApi
+      RouteKey: "$disconnect"
+      AuthorizationType: NONE
+      Target: !Join ["/", ["integrations", !Ref SecretSantaWebSocketIntegration]]
+
+  SecretSantaWebSocketDefaultRoute:
+    Type: AWS::ApiGatewayV2::Route
+    Properties:
+      ApiId: !Ref SecretSantaWebSocketApi
+      RouteKey: "$default"
+      AuthorizationType: NONE
+      Target: !Join ["/", ["integrations", !Ref SecretSantaWebSocketIntegration]]
+
+  SecretSantaWebSocketStage:
+    Type: AWS::ApiGatewayV2::Stage
+    DependsOn:
+      - SecretSantaWebSocketConnectRoute
+      - SecretSantaWebSocketDisconnectRoute
+      - SecretSantaWebSocketDefaultRoute
+    Properties:
+      ApiId: !Ref SecretSantaWebSocketApi
+      StageName: !Ref StageName
+      AutoDeploy: true
+
+  SecretSantaWebSocketInvokePermission:
+    Type: AWS::Lambda::Permission
+    Properties:
+      Action: lambda:InvokeFunction
+      FunctionName: !Ref SecretSantaApiFunction
+      Principal: apigateway.amazonaws.com
+      SourceArn: !Sub arn:aws:execute-api:${AWS::Region}:${AWS::AccountId}:${SecretSantaWebSocketApi}/*
+
+Outputs:
+  ApiUrl:
+    Description: API Gateway endpoint URL
+    Value: !Sub https://${SecretSantaApi}.execute-api.${AWS::Region}.amazonaws.com/${StageName}/v1
+  WebSocketUrl:
+    Description: API Gateway WebSocket endpoint for chat
+    Value: !Sub wss://${SecretSantaWebSocketApi}.execute-api.${AWS::Region}.amazonaws.com/${StageName}
+  UserPoolId:
+    Description: Cognito User Pool ID
+    Value: !Ref SecretSantaUserPool
+  UserPoolClientId:
+    Description: Cognito User Pool Client ID
+    Value: !Ref SecretSantaUserPoolClient
+  KmsKeyId:
+    Description: Delivery Address KMS Key ID
+    Value: !Ref DeliveryEncryptionKey

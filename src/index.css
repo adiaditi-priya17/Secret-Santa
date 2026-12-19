@@ -1,0 +1,128 @@
+@import "tailwindcss";
+
+@theme {
+  --font-display: "Fraunces", Georgia, Cambria, "Times New Roman", serif;
+  --font-sans: "Plus Jakarta Sans", system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+
+  --color-night: #07111c;
+  --color-night-soft: #0c1a29;
+  --color-pine: #112436;
+  --color-pine-lift: #173047;
+  --color-gold: #e8be6b;
+  --color-gold-bright: #f4d38c;
+  --color-gold-muted: #b9934c;
+  --color-holly: #c83e4d;
+  --color-holly-deep: #9c2b38;
+  --color-snow: #f4efe6;
+  --color-mist: #b7c2cc;
+  --color-slate-dim: #7f91a2;
+  --color-sage: #7bb896;
+}
+
+@layer base {
+  html {
+    background-color: #07111c;
+    color: #f4efe6;
+    font-family: var(--font-sans);
+    scroll-behavior: smooth;
+  }
+
+  body {
+    margin: 0;
+    min-height: 100vh;
+    background: radial-gradient(circle at 50% 0%, #102438 0%, #07111c 58%, #050c14 100%);
+    color: #f4efe6;
+    letter-spacing: 0.01em;
+    overflow-x: hidden;
+  }
+
+  h1, h2, h3, .font-display {
+    font-family: var(--font-display);
+    text-wrap: balance;
+  }
+
+  button:not(:disabled),
+  a[href] {
+    cursor: pointer;
+  }
+
+  :focus-visible {
+    outline: 2px solid #e8be6b;
+    outline-offset: 2px;
+  }
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+@keyframes sleigh-glide {
+  0% {
+    transform: translate3d(-18vw, 18px, 0) rotate(-3deg);
+    opacity: 0;
+  }
+  8% {
+    opacity: 0.92;
+  }
+  50% {
+    transform: translate3d(48vw, -16px, 0) rotate(1.5deg);
+    opacity: 0.96;
+  }
+  90% {
+    opacity: 0.9;
+  }
+  100% {
+    transform: translate3d(114vw, 8px, 0) rotate(-2deg);
+    opacity: 0;
+  }
+}
+
+@keyframes lantern-twinkle {
+  0%, 100% {
+    opacity: 0.55;
+    transform: scale(0.96);
+  }
+  50% {
+    opacity: 1;
+    transform: scale(1.08);
+  }
+}
+
+@keyframes cracker-shimmer {
+  0%, 100% {
+    transform: translateY(0px) rotate(-1.5deg);
+  }
+  50% {
+    transform: translateY(-6px) rotate(1.5deg);
+  }
+}
+
+.animate-sleigh-glide {
+  animation: sleigh-glide 24s linear infinite;
+}
+
+.animate-lantern-twinkle {
+  animation: lantern-twinkle 4.2s ease-in-out infinite;
+}
+
+.animate-cracker-float {
+  animation: cracker-shimmer 4.6s ease-in-out infinite;
+}
+
+.calm-motion .animate-sleigh-glide,
+.calm-motion .animate-lantern-twinkle,
+.calm-motion .animate-cracker-float {
+  animation: none !important;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .animate-sleigh-glide,
+  .animate-lantern-twinkle,
+  .animate-cracker-float {
+    animation: none !important;
+  }
+  html {
+    scroll-behavior: auto;
+  }
+}

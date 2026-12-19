@@ -1,0 +1,200 @@
+{
+  "tables": [
+    {
+      "name": "Users",
+      "partitionKey": { "name": "user_id", "type": "S" },
+      "globalSecondaryIndexes": [
+        { "indexName": "PhoneIndex", "partitionKey": { "name": "phone_number", "type": "S" }, "projectionType": "ALL" },
+        { "indexName": "EmailIndex", "partitionKey": { "name": "email", "type": "S" }, "projectionType": "ALL" },
+        { "indexName": "CognitoSubIndex", "partitionKey": { "name": "cognito_sub", "type": "S" }, "projectionType": "ALL" }
+      ],
+      "billingMode": "PAY_PER_REQUEST"
+    },
+    {
+      "name": "OTPChallenges",
+      "partitionKey": { "name": "phone_number", "type": "S" },
+      "ttlAttribute": "expires_at",
+      "billingMode": "PAY_PER_REQUEST"
+    },
+    {
+      "name": "Groups",
+      "partitionKey": { "name": "group_id", "type": "S" },
+      "globalSecondaryIndexes": [
+        { "indexName": "InvitationCodeIndex", "partitionKey": { "name": "invitation_code", "type": "S" }, "projectionType": "ALL" }
+      ],
+      "billingMode": "PAY_PER_REQUEST"
+    },
+    {
+      "name": "GroupMemberships",
+      "partitionKey": { "name": "group_id", "type": "S" },
+      "sortKey": { "name": "user_id", "type": "S" },
+      "globalSecondaryIndexes": [
+        {
+          "indexName": "UserGroupsIndex",
+          "partitionKey": { "name": "user_id", "type": "S" },
+          "sortKey": { "name": "group_id", "type": "S" },
+          "projectionType": "ALL"
+        }
+      ],
+      "billingMode": "PAY_PER_REQUEST"
+    },
+    {
+      "name": "Events",
+      "partitionKey": { "name": "event_id", "type": "S" },
+      "globalSecondaryIndexes": [
+        {
+          "indexName": "GroupEventsIndex",
+          "partitionKey": { "name": "group_id", "type": "S" },
+          "sortKey": { "name": "created_at", "type": "S" },
+          "projectionType": "ALL"
+        }
+      ],
+      "billingMode": "PAY_PER_REQUEST"
+    },
+    {
+      "name": "EventParticipants",
+      "partitionKey": { "name": "event_id", "type": "S" },
+      "sortKey": { "name": "user_id", "type": "S" },
+      "globalSecondaryIndexes": [
+        {
+          "indexName": "UserEventsIndex",
+          "partitionKey": { "name": "user_id", "type": "S" },
+          "sortKey": { "name": "event_id", "type": "S" },
+          "projectionType": "ALL"
+        }
+      ],
+      "billingMode": "PAY_PER_REQUEST"
+    },
+    {
+      "name": "EventRestrictions",
+      "partitionKey": { "name": "event_id", "type": "S" },
+      "sortKey": { "name": "restriction_id", "type": "S" },
+      "billingMode": "PAY_PER_REQUEST"
+    },
+    {
+      "name": "Preferences",
+      "partitionKey": { "name": "event_id", "type": "S" },
+      "sortKey": { "name": "user_id", "type": "S" },
+      "billingMode": "PAY_PER_REQUEST"
+    },
+    {
+      "name": "Assignments",
+      "partitionKey": { "name": "event_id", "type": "S" },
+      "sortKey": { "name": "santa_user_id", "type": "S" },
+      "globalSecondaryIndexes": [
+        {
+          "indexName": "RecipientIndex",
+          "partitionKey": { "name": "event_id", "type": "S" },
+          "sortKey": { "name": "recipient_user_id", "type": "S" },
+          "projectionType": "ALL"
+        }
+      ],
+      "billingMode": "PAY_PER_REQUEST"
+    },
+    {
+      "name": "AssignmentHistory",
+      "partitionKey": { "name": "group_id", "type": "S" },
+      "sortKey": { "name": "history_id", "type": "S" },
+      "globalSecondaryIndexes": [
+        {
+          "indexName": "SantaHistoryIndex",
+          "partitionKey": { "name": "santa_user_id", "type": "S" },
+          "sortKey": { "name": "recorded_at", "type": "S" },
+          "projectionType": "ALL"
+        }
+      ],
+      "billingMode": "PAY_PER_REQUEST"
+    },
+    {
+      "name": "AuditLogs",
+      "partitionKey": { "name": "event_id", "type": "S" },
+      "sortKey": { "name": "log_id", "type": "S" },
+      "billingMode": "PAY_PER_REQUEST"
+    },
+    {
+      "name": "DeliveryAddresses",
+      "partitionKey": { "name": "event_id", "type": "S" },
+      "sortKey": { "name": "recipient_user_id", "type": "S" },
+      "billingMode": "PAY_PER_REQUEST"
+    },
+    {
+      "name": "Gifts",
+      "partitionKey": { "name": "gift_id", "type": "S" },
+      "globalSecondaryIndexes": [
+        {
+          "indexName": "EventGiftsIndex",
+          "partitionKey": { "name": "event_id", "type": "S" },
+          "sortKey": { "name": "santa_user_id", "type": "S" },
+          "projectionType": "ALL"
+        },
+        {
+          "indexName": "RecipientGiftsIndex",
+          "partitionKey": { "name": "event_id", "type": "S" },
+          "sortKey": { "name": "recipient_user_id", "type": "S" },
+          "projectionType": "ALL"
+        }
+      ],
+      "billingMode": "PAY_PER_REQUEST"
+    },
+    {
+      "name": "SantaGuesses",
+      "partitionKey": { "name": "event_id", "type": "S" },
+      "sortKey": { "name": "guess_id", "type": "S" },
+      "globalSecondaryIndexes": [
+        {
+          "indexName": "RecipientGuessesIndex",
+          "partitionKey": { "name": "event_id", "type": "S" },
+          "sortKey": { "name": "recipient_user_id", "type": "S" },
+          "projectionType": "ALL"
+        }
+      ],
+      "billingMode": "PAY_PER_REQUEST"
+    },
+    {
+      "name": "ChatRooms",
+      "partitionKey": { "name": "chat_room_id", "type": "S" },
+      "globalSecondaryIndexes": [
+        {
+          "indexName": "GroupRoomsIndex",
+          "partitionKey": { "name": "group_id", "type": "S" },
+          "sortKey": { "name": "chat_room_id", "type": "S" },
+          "projectionType": "ALL"
+        }
+      ],
+      "billingMode": "PAY_PER_REQUEST"
+    },
+    {
+      "name": "Messages",
+      "partitionKey": { "name": "chat_room_id", "type": "S" },
+      "sortKey": { "name": "created_at_id", "type": "S" },
+      "billingMode": "PAY_PER_REQUEST"
+    },
+    {
+      "name": "WebSocketConnections",
+      "partitionKey": { "name": "connection_id", "type": "S" },
+      "ttlAttribute": "ttl",
+      "globalSecondaryIndexes": [
+        {
+          "indexName": "RoomConnectionsIndex",
+          "partitionKey": { "name": "chat_room_id", "type": "S" },
+          "sortKey": { "name": "connection_id", "type": "S" },
+          "projectionType": "ALL"
+        }
+      ],
+      "billingMode": "PAY_PER_REQUEST"
+    },
+    {
+      "name": "Notifications",
+      "partitionKey": { "name": "user_id", "type": "S" },
+      "sortKey": { "name": "created_at_id", "type": "S" },
+      "globalSecondaryIndexes": [
+        {
+          "indexName": "NotificationIdIndex",
+          "partitionKey": { "name": "notification_id", "type": "S" },
+          "projectionType": "ALL"
+        }
+      ],
+      "billingMode": "PAY_PER_REQUEST"
+    }
+  ]
+}
