@@ -1,0 +1,9 @@
+Role: Product Quality, Visual Design, Privacy Review & Integrations Lead
+
+Key Deliverables:
+
+Testing, QA & End-to-End Validation: Verified user flows across both stacks—covering the draw/dropout-repair unit tests (tests/draw.test.ts), Python backend tests (python_backend/tests/ with pytest and the in-memory DynamoDB harness), edge-case checks (self-draw prevention, late dropouts, budget voting, delivery stage transitions, Finale gating), and bug fixes before submission.
+Visual Assets, Festive Design & Polish: Curated the app's photography and artwork assets (src/assets/images/—snowy village hero, workshop doors, gift presets), festive card/gift presentation (GiftArtwork.tsx, GiftBoxVisual.tsx), and polished motion/sound feel alongside the reduced-motion (calm-motion) accessibility experience.
+Wishlist Discovery & Gift-Idea Curation (server/ai/giftIdeas.ts): Contributed to topic matching, curated gift catalogs, shopping-link generation, and validation of live DummyJSON and Open Library wishlist integrations plus fallback behavior alongside Google Gemini / Amazon Bedrock recommendations.
+Auth, Security & Privacy Review: Audited OTP handling (rate limits, hashed codes, masked phone display), mutual private phone blocks, alias/identity masking before the Finale reveal, non-identifying AI prompt inputs, and address-privacy boundaries (ensuring Santas never see recipient street addresses, phones, or PINs).
+Documentation, Integration Planning & Demo: Authored/maintained project documentation including the integration boundary and migration roadmap (INTEGRATION.md), setup/deployment guides, and demo/pitch presentation materials.
